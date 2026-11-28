@@ -101,12 +101,18 @@ class SessionPlayerTest {
         PlayedTime.start()
         ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
 
+        val metadata = wrapper.mediaMetadata
         assertEquals(
             "系统 UI 的总时长是从 metadata 的 duration 读的，只改 getDuration 不够",
             3_600_000L,
-            wrapper.mediaMetadata.durationMs,
+            metadata.durationMs,
         )
-        assertEquals("包装层不能把电台名弄丢", "网络电台", wrapper.mediaMetadata.artist)
+        // 有些 ROM 的灵动岛模板不看 position，只显示标题和副标题两行，
+        // 「已听多久」必须落在副标题上才看得见
+        assertEquals("副标题要写成已听时长", "已听 00:30", metadata.artist)
+        assertEquals("subtitle 走同一条", "已听 00:30", metadata.subtitle)
+        // 副标题换成了时长，电台名不能跟着丢
+        assertEquals("包装层不能把电台名弄丢", "测试电台", metadata.title)
     }
 
     @Test

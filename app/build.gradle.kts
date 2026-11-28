@@ -18,8 +18,8 @@ android {
         applicationId = "com.radio.simple"
         minSdk = 26
         targetSdk = 37
-        versionCode = 23
-        versionName = "3.2"
+        versionCode = 30
+        versionName = "3.9"
     }
 
     buildTypes {

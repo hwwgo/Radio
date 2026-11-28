@@ -12,9 +12,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,10 +28,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,9 +65,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -77,6 +84,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
@@ -89,6 +97,9 @@ import com.radio.simple.R
 import com.radio.simple.data.RadioSettings
 import com.radio.simple.data.Station
 import com.radio.simple.playback.StationMeasureQueue
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 
 /**
  * 系统文件选择器能选到的 M3U 类型。很多文件管理器给 .m3u 报的 MIME 各不相同，
@@ -107,6 +118,8 @@ private val M3U_MIME_TYPES = arrayOf(
 /** 排序模式下每行高度固定，拖拽时才能按「跨过了一行」来算 */
 private val SORT_ROW_HEIGHT = 64.dp
 private val SORT_ROW_SPACING = 10.dp
+/** 排序列表顶部的内边距，第一行不贴着标题栏 */
+private val SORT_LIST_TOP_PADDING = 4.dp
 
 /**
  * 接上 ViewModel 的主界面。
@@ -710,20 +723,47 @@ private fun StationRow(
 /**
  * 排序模式：长按任意一行拖动，松手就落盘。
  *
- * 行高固定 + 按「跨过几行」换算目标位置，避免逐像素判断导致的抖动。
+ * 手势挂在**列表**上而不是某一行上：向上拖时列表会持续往上滚，行会被
+ * LazyColumn 回收重建，行上的手势节点跟着没了，Compose 就会把这次拖动
+ * 当成取消 —— 表现就是「一往上拖就松手了，得重新长按」。
+ *
+ * 被拖的那张卡片画在列表**外面**，位置只由手指决定：放在列表里的话，往上
+ * 拖时它会被滚出视口、被回收裁剪，看着像「抓着一团空气」；浮层不被回收，
+ * 也不分上下方向，两个方向走的是同一套代码。
  */
 @Composable
-private fun SortableStationList(
+internal fun SortableStationList(
     stations: List<Station>,
     onReorder: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     // 拖拽期间用本地副本，松手才写回存储。
     // 不按 stations 做 key：后台测完一个台的音量就会换一份新列表，
-    // 那样正在拖的那一行会被瞬间弹回原位。
+    // 那样正在拖的那一张会被瞬间弹回原位。
     var working by remember { mutableStateOf(stations) }
     var draggingId by remember { mutableStateOf<String?>(null) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
+
+    // 手指在视口里的纵坐标。列表自己滚动时手指没动，这个值就不变，
+    // 判断页面该往哪翻只能看它。
+    var pointerY by remember { mutableFloatStateOf(0f) }
+    // 按下点离卡片顶的距离：浮层用它换算卡片位置，保证抓哪跟哪、不跳
+    var grabOffset by remember { mutableFloatStateOf(0f) }
+    // 可视区域的下边界，按下时取一次就够了（拖动期间列表大小不会变）。
+    // 上边界恒为 0：所有位置都以列表左上角为原点
+    var viewBottom by remember { mutableFloatStateOf(0f) }
+
+    // 落点空档在视口里的顶边。只由这里增量维护：换位时按格距平移，
+    // 自动翻页时扣掉滚掉的像素。
+    //
+    // 不从 listState 反推：firstVisibleItemIndex / firstVisibleItemScrollOffset
+    // 在滚到边界那一帧、以及换位那一帧会短暂错位，反推出来的位置忽上忽下，
+    // 判据跟着一会儿成立一会儿不成立，看着就是空档自己在跳。
+    var holeTop by remember { mutableFloatStateOf(0f) }
+
+    val density = LocalDensity.current
+    val rowHeightPx = with(density) { SORT_ROW_HEIGHT.toPx() }
+    val stepPx = with(density) { (SORT_ROW_HEIGHT + SORT_ROW_SPACING).toPx() }
 
     // 没在拖的时候才接受外部更新（增删电台、改名字）
     LaunchedEffect(stations) {
@@ -731,106 +771,268 @@ private fun SortableStationList(
     }
 
     val haptics = LocalHapticFeedback.current
-    val stepPx = with(LocalDensity.current) {
-        (SORT_ROW_HEIGHT + SORT_ROW_SPACING).toPx()
+
+    /**
+     * 卡片中心越过相邻那一行的中线，就跟它换位。
+     *
+     * 每次只换一格：换完那一行落到卡片另一侧，条件立刻不成立，不会在两行
+     * 之间来回抖。换位后这一格的新位置用 `holeTop ± stepPx` 直接平移，
+     * 不重新读布局（读到的还是上一帧的，会多换一格）。
+     */
+    fun updateTarget() {
+        val id = draggingId ?: return
+        val from = working.indexOfFirst { it.id == id }
+        if (from < 0) return
+        val cardCenter = pointerY - grabOffset + rowHeightPx / 2f
+        val to = swapTargetIndex(
+            from = from,
+            holeTop = holeTop,
+            cardCenter = cardCenter,
+            rowHeight = rowHeightPx,
+            step = stepPx,
+            lastIndex = working.lastIndex,
+        )
+        if (to != from) {
+            working = working.toMutableList().apply { add(to, removeAt(from)) }
+            // 空档跟着卡片挪到新格位；真实布局下一帧才跟上来，这里先记着
+            holeTop += (to - from) * stepPx
+        }
     }
 
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 4.dp,
-            bottom = 24.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(SORT_ROW_SPACING),
-    ) {
-        itemsIndexed(
-            items = working,
-            key = { _, station -> station.id },
-            contentType = { _, _ -> "sort" },
-        ) { index, station ->
-            val isDragging = station.id == draggingId
+    // 自动翻页：卡片在下半屏页面往上翻，在上半屏页面往下翻，越靠边越快。
+    // 每滚一帧就看一眼要不要换一格 —— 按住不动时列表自己在走，空档一格一格
+    // 地跟上来，观感就是慢慢翻页。
+    LaunchedEffect(draggingId) {
+        if (draggingId == null) return@LaunchedEffect
+        val maxPerFrame = with(density) { 12.dp.toPx() }
+        // 停在一处不动时挂起，等手指下次移动再算，别每帧空转
+        suspend fun rest() {
+            val resting = pointerY
+            snapshotFlow { pointerY }.first { it != resting }
+        }
+        while (true) {
+            // 上边界就是 0：所有位置都以列表左上角为原点
+            val delta = autoScrollDelta(pointerY, 0f, viewBottom, maxPerFrame)
+            if (delta == 0f) {
+                rest()
+                continue
+            }
+            // 到顶 / 到底就别再调 scrollBy：越过边界的那一帧 LazyColumn
+            // 会把第一项整格顶出视口，下一帧再弹回来，看着就是一格上下来回
+            val canScroll = if (delta < 0f) listState.canScrollBackward else listState.canScrollForward
+            if (!canScroll) {
+                rest()
+                continue
+            }
+            val consumed = listState.scrollBy(delta)
+            if (consumed == 0f) {
+                rest()
+                continue
+            }
+            // 内容上移 = 空档在视口里也上移同样的距离
+            holeTop -= consumed
+            updateTarget()
+            withFrameNanos { }
+        }
+    }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(SORT_ROW_HEIGHT)
-                    // 只有被拖的那一行才需要图层和抬升，其他行不必付这个成本
-                    .then(
-                        if (isDragging) {
-                            Modifier
-                                .zIndex(1f)
-                                .graphicsLayer { translationY = dragOffset }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .background(
-                        if (isDragging) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainer
-                        },
-                        RoundedCornerShape(24.dp),
-                    )
-                    .pointerInput(station.id) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                draggingId = station.id
-                                dragOffset = 0f
-                            },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                dragOffset += amount.y
-                                val from = working.indexOfFirst { it.id == station.id }
-                                if (from >= 0) {
-                                    val step = dragStep(working, from, dragOffset, stepPx)
-                                    working = step.items
-                                    dragOffset = step.offset
+    val dragging = draggingId?.let { id -> working.firstOrNull { it.id == id } }
+
+    // 列表里**不放**被拖的那一行，空档另外画在浮层上。
+    //
+    // 若把被拖的行换成空档留在列表里，它换到第 0 位时 LazyColumn 的滚动锚定
+    // 会把它顶出视口、下一帧再拉回来，整页就是一格上下来回。摘出去之后，
+    // 列表第一项永远是真正的第一台，顺序怎么排都碰不到锚定。
+    val visibleStations = if (draggingId == null) working else working.filter { it.id != draggingId }
+
+    // 空档占着第 0 格时，列表顶部补一格内边距。
+    // 被拖的那一行已经从列表里摘掉了，不补的话下面那一行会顶上来，和空档叠在
+    // 一起；补上这一格，它就正好停在空档下面，松手、换位时再看它需不需要让位。
+    val compensatingTop = draggingId != null && working.firstOrNull()?.id == draggingId
+
+    // 卡片上的序号按 working 里的位置算，不是列表下标
+    val numbers = remember(working) { working.withIndex().associate { it.value.id to it.index + 1 } }
+
+    Box(modifier) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("sort-list")
+                .pointerInput(Unit) {
+                    detectLongPressDrag(
+                        onStart = { pos ->
+                            // 按在半行之内才算选中这一行；按在列表底下的大片空白里
+                            // 不能把最后一行拽起来
+                            val info = listState.layoutInfo
+                            // 行的 offset 是相对视口起点的，有 contentPadding 时
+                            // 视口起点是负的；减掉它才和手指坐标（相对列表左上角）
+                            // 是同一套，否则整列会差一个顶部内边距
+                            val hit = info.visibleItemsInfo
+                                .minByOrNull { abs(it.offset - info.viewportStartOffset + it.size / 2f - pos.y) }
+                                ?.takeIf {
+                                    abs(it.offset - info.viewportStartOffset + it.size / 2f - pos.y) <= stepPx / 2f
                                 }
-                            },
-                            onDragEnd = {
-                                draggingId = null
-                                dragOffset = 0f
-                                onReorder(working.map { it.id })
-                            },
-                            onDragCancel = {
-                                draggingId = null
-                                dragOffset = 0f
-                            },
-                        )
-                    }
-                    .padding(start = 18.dp, end = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                                ?: return@detectLongPressDrag false
+                            val station = visibleStations.getOrNull(hit.index)
+                                ?: return@detectLongPressDrag false
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            draggingId = station.id
+                            pointerY = pos.y
+                            holeTop = (hit.offset - info.viewportStartOffset).toFloat()
+                            grabOffset = pos.y - holeTop
+                            // 可视区域也用同一套坐标：列表左上角为 0
+                            viewBottom = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+                            true
+                        },
+                        onDrag = { pos ->
+                            pointerY = pos.y
+                            // 一次事件最多换一格：手指猛滑一下也不会连跳几格，
+                            // 其他行才有时间把那一下让位动画走完
+                            updateTarget()
+                        },
+                        onEnd = {
+                            val moved = draggingId != null
+                            draggingId = null
+                            if (moved) onReorder(working.map { it.id })
+                        },
+                        onCancel = {
+                            // 真被系统打断（来电、切后台）时只复位，不落盘，
+                            // 列表也要退回拖动前的顺序，免得界面和存储对不上
+                            draggingId = null
+                            working = stations
+                        },
+                    )
+                },
+            state = listState,
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (compensatingTop) {
+                    SORT_LIST_TOP_PADDING + SORT_ROW_HEIGHT + SORT_ROW_SPACING
+                } else {
+                    SORT_LIST_TOP_PADDING
+                },
+                bottom = 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(SORT_ROW_SPACING),
+        ) {
+            itemsIndexed(
+                items = visibleStations,
+                key = { _, station -> station.id },
+                contentType = { _, _ -> "sort" },
+            ) { _, station ->
+                StationCard(
+                    station = station,
+                    number = numbers[station.id] ?: 0,
+                    dragging = false,
+                    modifier = Modifier
+                        // 被拖的那台退出列表时不要淡出：它已经由浮层接管了
+                        .animateItem(fadeOutSpec = null)
+                        .testTag("sort-row-${station.id}"),
+                )
+            }
+            // 拖到底时列表比平时少一行，末尾补一格，落点才滚得到最后
+            if (draggingId != null) {
+                item(key = "__tail__") { Spacer(Modifier.height(SORT_ROW_HEIGHT)) }
+            }
+        }
+
+        // 落点空档：位置只看 holeTop，和列表怎么排、滚到哪都无关
+        if (dragging != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .padding(horizontal = 16.dp),
             ) {
-                Text(
-                    text = "${index + 1}",
-                    modifier = Modifier.width(26.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = station.name,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(12.dp))
-                Icon(
-                    imageVector = DragHandleIcon,
-                    contentDescription = "拖动排序",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(0, holeTop.roundToInt()) }
+                        .fillMaxWidth()
+                        .height(SORT_ROW_HEIGHT)
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            RoundedCornerShape(24.dp),
+                        )
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                            RoundedCornerShape(24.dp),
+                        )
+                        .testTag("sort-slot"),
                 )
             }
         }
+
+        // 跟手的那一张。画在列表外面，所以往上拖到顶也不会被裁剪或回收，
+        // 上下两个方向的拖动在这里是同一套逻辑
+        if (dragging != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+            ) {
+                StationCard(
+                    station = dragging,
+                    number = numbers[dragging.id] ?: 0,
+                    dragging = true,
+                    modifier = Modifier
+                        .offset { IntOffset(0, (pointerY - grabOffset).roundToInt()) }
+                        .shadow(8.dp, RoundedCornerShape(24.dp))
+                        .testTag("sort-drag-card"),
+                )
+            }
+        }
+    }
+}
+
+/** 排序列表里的一张卡片。拖动时同一张会画在浮层上，所以抽出来共用 */
+@Composable
+private fun StationCard(
+    station: Station,
+    number: Int,
+    dragging: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(SORT_ROW_HEIGHT)
+            .background(
+                if (dragging) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
+                RoundedCornerShape(24.dp),
+            )
+            .padding(start = 18.dp, end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "$number",
+            modifier = Modifier.width(26.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = station.name,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(12.dp))
+        Icon(
+            imageVector = DragHandleIcon,
+            contentDescription = "拖动排序",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp),
+        )
     }
 }
 
