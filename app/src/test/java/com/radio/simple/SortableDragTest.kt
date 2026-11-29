@@ -114,13 +114,13 @@ class SortableDragTest {
                     stations = stations,
                     onReorder = { order = it },
                     modifier = Modifier.fillMaxSize(),
-                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 4),
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 5),
                 )
             }
         }
 
         val list = rule.onNodeWithTag("sort-list")
-        // 第 8 行：列表先滚过 4 行，它正好落在视口第 4 格
+        // 第 8 行：列表先滚过 4 台，它正好落在视口第 4 格
         list.performTouchInput { down(Offset(center.x, 4 * stepPx + 40f)) }
         rule.mainClock.advanceTimeBy(800)
 
@@ -206,9 +206,8 @@ class SortableDragTest {
     /**
      * 长按第一行时，第二行不能顶上来。
      *
-     * 被拖的那一行已经从列表里摘掉了，它原本占着第一格；不补这一格，下面
-     * 所有行会整体上移，跟落点空档叠在同一处。补上之后，第二行应该还在原来
-     * 的位置（一格 + 顶部内边距）。
+     * 被拖的那一行留在列表里占着第一格（画成空档），所以第二行应该还在原来的
+     * 位置（一格 + 顶部内边距）。
      */
     @Test
     fun grabbingTheFirstRowKeepsTheRestInPlace() {
@@ -236,6 +235,49 @@ class SortableDragTest {
         rule.waitForIdle()
     }
 
+    /**
+     * 拖到第二名时，第三名必须完整露在卡片下面。
+     *
+     * 被拖的那一行留在列表里当空档，其他行按顺序让位，卡片浮在空档上。若把
+     * 那一行从列表里摘掉，下面所有行会顶上来一格，第三名正好落到卡片背后 ——
+     * 用户看到的就是「一张卡盖在列表上」，而不是「插进第二名」。
+     */
+    @Test
+    fun draggingIntoTheSecondSlotLeavesTheThirdRowVisible() {
+        rule.setContent {
+            MaterialTheme {
+                SortableStationList(
+                    stations = stations,
+                    onReorder = { },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        val list = rule.onNodeWithTag("sort-list")
+        list.performTouchInput { down(Offset(center.x, 40f)) }
+        rule.mainClock.advanceTimeBy(800)
+        // 拖到第二格中心：空档跟着换到第二格，其他行让位
+        list.performTouchInput { moveBy(Offset(0f, stepPx.toFloat())) }
+        rule.mainClock.advanceTimeBy(400)
+
+        val slot = rule.onNodeWithTag("sort-slot").fetchSemanticsNode().boundsInRoot
+        val card = rule.onNodeWithTag("sort-drag-card").fetchSemanticsNode().boundsInRoot
+        val second = rule.onNodeWithTag("sort-row-s1").fetchSemanticsNode().boundsInRoot
+        val third = rule.onNodeWithTag("sort-row-s2").fetchSemanticsNode().boundsInRoot
+
+        assertEquals("空档应该落在第二格", 8f + stepPx, slot.top, 2f)
+        assertEquals("第二台应该让到第一格", 8f, second.top, 2f)
+        assertEquals("第三台应该待在第三格，不能被顶上来", 8f + 2f * stepPx, third.top, 2f)
+        assertTrue(
+            "卡片不能压住第三名：卡片底 ${card.bottom}，第三名顶 ${third.top}",
+            card.bottom <= third.top,
+        )
+
+        list.performTouchInput { up() }
+        rule.waitForIdle()
+    }
+
     @Test
     fun draggingUpAtTheEdgeScrollsToTheVeryTop() {
         var order: List<String>? = null
@@ -245,8 +287,9 @@ class SortableDragTest {
                     stations = stations,
                     onReorder = { order = it },
                     modifier = Modifier.fillMaxSize(),
-                    // 先往下滚 4 行，上面才有空间可以自动滚
-                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 4),
+                    // 先往下滚 4 台，上面才有空间可以自动滚。
+                    // 列表第 0 项是一个 0 高的锚点，所以下标要比 working 多 1
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 5),
                 )
             }
         }

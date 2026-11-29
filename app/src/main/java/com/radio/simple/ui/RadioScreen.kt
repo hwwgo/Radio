@@ -70,7 +70,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -838,18 +837,6 @@ internal fun SortableStationList(
 
     val dragging = draggingId?.let { id -> working.firstOrNull { it.id == id } }
 
-    // 列表里**不放**被拖的那一行，空档另外画在浮层上。
-    //
-    // 若把被拖的行换成空档留在列表里，它换到第 0 位时 LazyColumn 的滚动锚定
-    // 会把它顶出视口、下一帧再拉回来，整页就是一格上下来回。摘出去之后，
-    // 列表第一项永远是真正的第一台，顺序怎么排都碰不到锚定。
-    val visibleStations = if (draggingId == null) working else working.filter { it.id != draggingId }
-
-    // 空档占着第 0 格时，列表顶部补一格内边距。
-    // 被拖的那一行已经从列表里摘掉了，不补的话下面那一行会顶上来，和空档叠在
-    // 一起；补上这一格，它就正好停在空档下面，松手、换位时再看它需不需要让位。
-    val compensatingTop = draggingId != null && working.firstOrNull()?.id == draggingId
-
     // 卡片上的序号按 working 里的位置算，不是列表下标
     val numbers = remember(working) { working.withIndex().associate { it.value.id to it.index + 1 } }
 
@@ -868,12 +855,15 @@ internal fun SortableStationList(
                             // 视口起点是负的；减掉它才和手指坐标（相对列表左上角）
                             // 是同一套，否则整列会差一个顶部内边距
                             val hit = info.visibleItemsInfo
+                                .filter { it.key != "__anchor__" }
                                 .minByOrNull { abs(it.offset - info.viewportStartOffset + it.size / 2f - pos.y) }
                                 ?.takeIf {
                                     abs(it.offset - info.viewportStartOffset + it.size / 2f - pos.y) <= stepPx / 2f
                                 }
                                 ?: return@detectLongPressDrag false
-                            val station = visibleStations.getOrNull(hit.index)
+                            // 按 key 找台，不按下标：列表最前面还有一个 0 高的锚点，
+                            // 下标和 working 差一格
+                            val station = working.firstOrNull { it.id == hit.key }
                                 ?: return@detectLongPressDrag false
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             draggingId = station.id
@@ -907,60 +897,54 @@ internal fun SortableStationList(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = if (compensatingTop) {
-                    SORT_LIST_TOP_PADDING + SORT_ROW_HEIGHT + SORT_ROW_SPACING
-                } else {
-                    SORT_LIST_TOP_PADDING
-                },
+                top = SORT_LIST_TOP_PADDING,
                 bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(SORT_ROW_SPACING),
+            // 行间留白放在每一行自己身上，不用 spacedBy：列表第 0 项是个 0 高的
+            // 锚点，spacedBy 照样在它和第一行之间塞一道间距，整列会往下错 10dp
         ) {
+            // 列表第一项永远是一个 0 高度的锚点。LazyColumn 的滚动锚定保的是
+            // 「第一个可见项」的位置：空档换到第 0 格时，若空档自己就是第一项，
+            // 锚定会把它整格顶出视口、下一帧再拉回来（整页一格上下来回）。
+            // 有这一项在，第一项的位置恒为 0，锚定就没有可挪的空间。
+            item(key = "__anchor__") { Spacer(Modifier.height(0.dp)) }
             itemsIndexed(
-                items = visibleStations,
+                items = working,
                 key = { _, station -> station.id },
                 contentType = { _, _ -> "sort" },
             ) { _, station ->
-                StationCard(
-                    station = station,
-                    number = numbers[station.id] ?: 0,
-                    dragging = false,
-                    modifier = Modifier
-                        // 被拖的那台退出列表时不要淡出：它已经由浮层接管了
-                        .animateItem(fadeOutSpec = null)
-                        .testTag("sort-row-${station.id}"),
-                )
-            }
-            // 拖到底时列表比平时少一行，末尾补一格，落点才滚得到最后
-            if (draggingId != null) {
-                item(key = "__tail__") { Spacer(Modifier.height(SORT_ROW_HEIGHT)) }
-            }
-        }
-
-        // 落点空档：位置只看 holeTop，和列表怎么排、滚到哪都无关
-        if (dragging != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .padding(horizontal = 16.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(0, holeTop.roundToInt()) }
-                        .fillMaxWidth()
-                        .height(SORT_ROW_HEIGHT)
-                        .background(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                            RoundedCornerShape(24.dp),
-                        )
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                            RoundedCornerShape(24.dp),
-                        )
-                        .testTag("sort-slot"),
-                )
+                if (station.id == draggingId) {
+                    // 被拖的这一行留在列表里占着格位，只是画成一个空档：
+                    // 摘掉它的话，下面所有行都会顶上来，第 3 名正好被浮层卡片
+                    // 压住 —— 看着就不是「插入」，而是「一张卡盖在列表上」。
+                    Box(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .padding(bottom = SORT_ROW_SPACING)
+                            .height(SORT_ROW_HEIGHT)
+                            .background(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                RoundedCornerShape(24.dp),
+                            )
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                RoundedCornerShape(24.dp),
+                            )
+                            .testTag("sort-slot"),
+                    )
+                } else {
+                    StationCard(
+                        station = station,
+                        number = numbers[station.id] ?: 0,
+                        dragging = false,
+                        modifier = Modifier
+                            .animateItem()
+                            .padding(bottom = SORT_ROW_SPACING)
+                            .testTag("sort-row-${station.id}"),
+                    )
+                }
             }
         }
 
