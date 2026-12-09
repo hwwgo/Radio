@@ -80,7 +80,7 @@
 
 **直接用**
 
-到 [Releases](../../releases) 下载最新的 `RadioApp-x.y-release.apk`（当前版本 **4.0**，versionCode 31），传到手机上安装。
+到 [Releases](../../releases) 下载最新的 `RadioApp-x.y-release.apk`（当前版本 **4.1**，versionCode 32），传到手机上安装。
 
 - 需要 Android 8.0（API 26）及以上
 - 首次播放会请求通知权限（Android 13+），用于通知栏 / 锁屏控制

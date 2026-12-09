@@ -69,7 +69,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -120,6 +119,9 @@ private val SORT_ROW_SPACING = 10.dp
 /** 排序列表顶部的内边距，第一行不贴着标题栏 */
 private val SORT_LIST_TOP_PADDING = 4.dp
 
+/** 卡片圆角：列表行、排序卡片、落点空档共用，省得每次重组都新建一个 */
+private val CARD_SHAPE = RoundedCornerShape(24.dp)
+
 /**
  * 接上 ViewModel 的主界面。
  */
@@ -128,6 +130,9 @@ fun RadioScreen(viewModel: PlayerViewModel = viewModel()) {
     val stations by viewModel.stations.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val measureProgress by viewModel.measureProgress.collectAsStateWithLifecycle()
+    // 列表没变就不用重算（要遍历一遍、还要排序求中位数）；
+    // 新台测完 / 重测完会换一份列表，这时才跟着更新
+    val measuredTargetLufs = remember(stations) { viewModel.baseTargetLufs() }
 
     RequestRuntimePermissions()
 
@@ -140,8 +145,7 @@ fun RadioScreen(viewModel: PlayerViewModel = viewModel()) {
         isImporting = viewModel.isImporting,
         isExporting = viewModel.isExporting,
         measureProgress = measureProgress,
-        // 每次重组现算：电台档案变了（新台测完、重测完）要跟着更新
-        measuredTargetLufs = viewModel.baseTargetLufs(),
+        measuredTargetLufs = measuredTargetLufs,
         quality = viewModel.audioQuality,
         // 传取值函数而不是数值：秒表每跳一次只让底部条自己重组，列表不用跟着刷
         elapsedMs = { viewModel.elapsedMs },
@@ -198,6 +202,14 @@ fun RadioContent(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // 三个页面共用一套顶栏配色，写三遍迟早改漏
+    val barColors = TopAppBarDefaults.topAppBarColors(
+        containerColor = MaterialTheme.colorScheme.background,
+        titleContentColor = MaterialTheme.colorScheme.onBackground,
+        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+        actionIconContentColor = MaterialTheme.colorScheme.onBackground,
+    )
+
     // 电池优化名单：用户去系统设置改完之后回来要刷新，所以挂在 ON_RESUME 上
     val context = LocalContext.current
     var batteryOptimized by remember { mutableStateOf(isBatteryOptimized(context)) }
@@ -214,6 +226,11 @@ fun RadioContent(
 
     // 提到 when 外面：从设置页返回、进出排序模式时滚动位置都还在
     val listState = rememberLazyListState()
+
+    // 底部条要显示当前台的名字：列表和当前台没变就不用重新找
+    val currentStation = remember(stations, currentId) {
+        stations.firstOrNull { it.id == currentId }
+    }
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var sorting by rememberSaveable { mutableStateOf(false) }
@@ -252,7 +269,7 @@ fun RadioContent(
         topBar = {
             when {
                 showSettings -> TopAppBar(
-                    title = { Text(text = "设置", fontWeight = FontWeight.SemiBold) },
+                    title = { BarTitle("设置") },
                     navigationIcon = {
                         IconButton(
                             onClick = { showSettings = false },
@@ -261,21 +278,11 @@ fun RadioContent(
                             Icon(BackIcon, contentDescription = "返回")
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                    ),
+                    colors = barColors,
                 )
 
                 sorting -> TopAppBar(
-                    title = {
-                        Text(
-                            text = "调整顺序",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    },
+                    title = { BarTitle("调整顺序") },
                     navigationIcon = {
                         IconButton(onClick = { sorting = false }) {
                             Icon(BackIcon, contentDescription = "返回")
@@ -289,21 +296,11 @@ fun RadioContent(
                             Text("完成", fontWeight = FontWeight.SemiBold)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                    ),
+                    colors = barColors,
                 )
 
                 else -> TopAppBar(
-                    title = {
-                        Text(
-                            text = "收音机",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    },
+                    title = { BarTitle("收音机") },
                     actions = {
                         if (stations.size > 1) {
                             IconButton(
@@ -320,11 +317,7 @@ fun RadioContent(
                             Icon(SettingsIcon, contentDescription = "设置")
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        actionIconContentColor = MaterialTheme.colorScheme.onBackground,
-                    ),
+                    colors = barColors,
                 )
             }
         },
@@ -332,7 +325,7 @@ fun RadioContent(
         bottomBar = {
             if (!showSettings && !sorting && stations.isNotEmpty()) {
                 PlaybackBar(
-                    stationName = stations.firstOrNull { it.id == currentId }?.name,
+                    stationName = currentStation?.name,
                     isPlaying = isPlaying,
                     isBuffering = isBuffering,
                     enabled = currentId != null,
@@ -404,11 +397,14 @@ fun RadioContent(
                         key = { it.id },
                         contentType = { "station" },
                     ) { station ->
+                        val isCurrent = currentId == station.id
                         StationRow(
                             station = station,
-                            isCurrent = currentId == station.id,
-                            isPlaying = isPlaying,
-                            isBuffering = isBuffering,
+                            isCurrent = isCurrent,
+                            // 播放状态是全局的，但只有当前台用得上。别的行恒传 false，
+                            // 播放/缓冲一变它们参数没变，Compose 直接跳过重组
+                            isPlaying = isPlaying && isCurrent,
+                            isBuffering = isBuffering && isCurrent,
                             onToggle = { onToggle(station) },
                             onLongClick = { editingStation = station },
                             // 只保留淡入淡出，关掉「位移」动画：列表增删时会逐行
@@ -469,6 +465,15 @@ fun RadioContent(
             },
         )
     }
+}
+
+@Composable
+private fun BarTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable
@@ -624,13 +629,16 @@ private fun StationRow(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    // 播放状态是全局的，只有当前台才可能是「正在播 / 正在连」
+    val playing = isCurrent && isPlaying
+    val buffering = isCurrent && isBuffering
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             // 用 background(shape) 而不是 clip + background：clip 会给每一行
             // 套一个 graphicsLayer，十几行一起滚动时白白多出一堆图层
-            .background(container, RoundedCornerShape(24.dp))
+            .background(container, CARD_SHAPE)
             // 点名字不播放，只保留长按编辑；播放交给行尾按钮。
             // indication = null：整行本来就没有点击动作，不需要水波纹，
             // 也少画一层按压效果
@@ -647,14 +655,15 @@ private fun StationRow(
             .padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 选中标记：左边一条竖线，比只换底色更一眼看出来
+        // 选中标记：左边一条竖线，比只换底色更一眼看出来。
+        // 圆角直接交给 background(shape)，不用 clip —— clip 会多套一层 graphicsLayer
         Box(
             modifier = Modifier
                 .width(4.dp)
                 .height(24.dp)
-                .clip(CircleShape)
                 .background(
-                    if (isCurrent) MaterialTheme.colorScheme.primary else Color.Transparent
+                    if (isCurrent) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    CircleShape,
                 )
         )
         Spacer(Modifier.width(14.dp))
@@ -693,17 +702,14 @@ private fun StationRow(
             ),
         ) {
             when {
-                isCurrent && isBuffering -> CircularProgressIndicator(
+                // 这里 buffering 已经蕴含 isCurrent，图标一定在选中底色上
+                buffering -> CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
-                    color = if (isCurrent) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
+                    color = MaterialTheme.colorScheme.onPrimary,
                 )
 
-                isCurrent && isPlaying -> Icon(
+                playing -> Icon(
                     imageVector = StopIcon,
                     contentDescription = "停止",
                     modifier = Modifier.size(22.dp),
@@ -925,12 +931,12 @@ internal fun SortableStationList(
                             .height(SORT_ROW_HEIGHT)
                             .background(
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                                RoundedCornerShape(24.dp),
+                                CARD_SHAPE,
                             )
                             .border(
                                 1.dp,
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                RoundedCornerShape(24.dp),
+                                CARD_SHAPE,
                             )
                             .testTag("sort-slot"),
                     )
@@ -962,7 +968,7 @@ internal fun SortableStationList(
                     dragging = true,
                     modifier = Modifier
                         .offset { IntOffset(0, (pointerY - grabOffset).roundToInt()) }
-                        .shadow(8.dp, RoundedCornerShape(24.dp))
+                        .shadow(8.dp, CARD_SHAPE)
                         .testTag("sort-drag-card"),
                 )
             }
@@ -988,7 +994,7 @@ private fun StationCard(
                 } else {
                     MaterialTheme.colorScheme.surfaceContainer
                 },
-                RoundedCornerShape(24.dp),
+                CARD_SHAPE,
             )
             .padding(start = 18.dp, end = 20.dp),
         verticalAlignment = Alignment.CenterVertically,

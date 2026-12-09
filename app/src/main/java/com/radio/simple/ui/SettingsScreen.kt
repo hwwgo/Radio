@@ -2,7 +2,9 @@ package com.radio.simple.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -86,18 +89,10 @@ fun SettingsPane(
 
         SettingsCard {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "添加电台",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "自己填电台名字和播放链接。加好之后回到主界面点一下就能听，" +
+                CardHeader(
+                    title = "添加电台",
+                    hint = "自己填电台名字和播放链接。加好之后回到主界面点一下就能听，" +
                         "长按可以改名字、换链接或者删掉。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -127,21 +122,10 @@ fun SettingsPane(
 
         SettingsCard {
             Column(modifier = Modifier.padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "缓冲时间",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = bufferHint(shownSeconds),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                SettingRow(
+                    title = "缓冲时间",
+                    subtitle = bufferHint(shownSeconds),
+                ) {
                     Text(
                         text = "$shownSeconds 秒",
                         style = MaterialTheme.typography.titleMedium,
@@ -175,21 +159,10 @@ fun SettingsPane(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                 )
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "自动音量",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "各台响度对齐，切台不再忽大忽小",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                SettingRow(
+                    title = "自动音量",
+                    subtitle = "各台响度对齐，切台不再忽大忽小",
+                ) {
                     Switch(
                         checked = settings.normalizeVolume,
                         onCheckedChange = onNormalizeVolumeChange,
@@ -298,23 +271,15 @@ fun SettingsPane(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                 )
 
-                Text(
-                    text = "重新测量所有电台",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (stationCount > 0) {
+                CardHeader(
+                    title = "重新测量所有电台",
+                    hint = if (stationCount > 0) {
                         "直播节目的响度会变（换时段、换源）。这里把 $stationCount 个台逐个" +
                             "静音预听 10 秒重新建档，再按新的中位数重算增益和衰减，大约需要 " +
                             "${estimateMinutes(stationCount)} 分钟，流量每个台约 160 KB。"
                     } else {
                         "加几个电台之后，可以在这里一次性重新测量。"
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -373,15 +338,9 @@ fun SettingsPane(
 
         SettingsCard {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "后台播放保护",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (batteryOptimized) {
+                CardHeader(
+                    title = "后台播放保护",
+                    hint = if (batteryOptimized) {
                         "还没有加入电池优化白名单。息屏后厂商的省电策略可能把进程冻结，" +
                             "表现为听几分钟就自己停了。加入白名单后配合前台播放服务，" +
                             "锁屏也能一直听。"
@@ -390,8 +349,6 @@ fun SettingsPane(
                             "部分手机（小米、OPPO、vivo 等）还需要在系统设置里允许" +
                             "「自启动」和「后台运行」，那个开关第三方应用改不了。"
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -410,18 +367,10 @@ fun SettingsPane(
 
         SettingsCard {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "从 M3U 播放列表导入",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "选一个 .m3u 或 .m3u8 文本列表，里面每个电台都会加进列表。" +
+                CardHeader(
+                    title = "从 M3U 播放列表导入",
+                    hint = "选一个 .m3u 或 .m3u8 文本列表，里面每个电台都会加进列表。" +
                         "名字取 #EXTINF 里写的那个，没写就用链接凑一个。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -441,40 +390,22 @@ fun SettingsPane(
                     enabled = !isImporting,
                     modifier = Modifier.testTag("settings_import_button"),
                 ) {
-                    if (isImporting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("正在读取…")
-                    } else {
-                        Icon(
-                            imageVector = ImportIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("选择 M3U 文件")
-                    }
+                    ActionContent(
+                        busy = isImporting,
+                        busyText = "正在读取…",
+                        icon = ImportIcon,
+                        text = "选择 M3U 文件",
+                    )
                 }
             }
         }
 
         SettingsCard {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text(
-                    text = "导出为 M3U",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "把当前列表里每个电台的名字和链接写成一个 .m3u8 文件，" +
+                CardHeader(
+                    title = "导出为 M3U",
+                    hint = "把当前列表里每个电台的名字和链接写成一个 .m3u8 文件，" +
                         "可以留作备份，也能直接拿到别的播放器里用。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -494,22 +425,12 @@ fun SettingsPane(
                     enabled = !isExporting && stationCount > 0,
                     modifier = Modifier.testTag("settings_export_button"),
                 ) {
-                    if (isExporting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("正在写入…")
-                    } else {
-                        Icon(
-                            imageVector = ExportIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("导出 M3U 文件")
-                    }
+                    ActionContent(
+                        busy = isExporting,
+                        busyText = "正在写入…",
+                        icon = ExportIcon,
+                        text = "导出 M3U 文件",
+                    )
                 }
             }
         }
@@ -522,6 +443,73 @@ fun SettingsPane(
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ColumnScope.CardHeader(title: String, hint: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = hint,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/**
+ * 左边是标题 + 副标题、右边是控件的设置行。
+ *
+ * 副标题和标题必须放在同一个 Column 里，右侧控件才能按整行宽度贴到最右。
+ */
+@Composable
+private fun SettingRow(
+    title: String,
+    subtitle: String,
+    trailing: @Composable () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        trailing()
+    }
+}
+
+/**
+ * 导入 / 导出按钮的内容：忙的时候转圈加一句进度，闲的时候图标加文案。
+ */
+@Composable
+private fun RowScope.ActionContent(
+    busy: Boolean,
+    busyText: String,
+    icon: ImageVector,
+    text: String,
+) {
+    if (busy) {
+        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(busyText)
+    } else {
+        Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text)
     }
 }
 

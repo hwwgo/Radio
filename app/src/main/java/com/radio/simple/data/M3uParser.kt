@@ -38,10 +38,10 @@ object M3uParser {
                 line.isEmpty() -> Unit
 
                 line.startsWith("#") -> {
-                    // 大小写都认，有些导出工具写的是 #extinf
-                    val upper = line.uppercase()
-                    if (upper.startsWith("#EXT-X-")) isHls = true
-                    if (upper.startsWith("#EXTINF")) {
+                    // 大小写都认，有些导出工具写的是 #extinf。
+                    // 用忽略大小写的前缀比较，别为一行注释就 uppercase 出一个新串
+                    if (line.startsWith("#EXT-X-", ignoreCase = true)) isHls = true
+                    if (line.startsWith("#EXTINF", ignoreCase = true)) {
                         pendingName = extinfName(line)
                     }
                 }

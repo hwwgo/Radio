@@ -549,16 +549,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // 音量对齐
     // ------------------------------------------------------------------
 
-    /** 所有已测台的响度，算目标电平用 */
-    private fun allLoudness(): List<Float?> = stations.value.map { it.loudnessLufs }
-
     /**
      * 测算出来的基准电平（中位数，只有一个已测台时用那台），**不含**用户偏移。
      *
      * 设置页拿它显示「测出来是多少」，用户也好判断该往哪边调。
      */
     fun baseTargetLufs(): Float? {
-        val all = allLoudness()
+        val all = stations.value.map { it.loudnessLufs }
         return VolumeLevel.target(all) ?: VolumeLevel.anchor(all)
     }
 
@@ -575,9 +572,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private fun hasProfile(id: String): Boolean =
-        stations.value.firstOrNull { it.id == id }?.let {
-            it.loudnessLufs != null && it.peakDbfs != null
-        } == true
+        stations.value.any { it.id == id && it.loudnessLufs != null && it.peakDbfs != null }
 
     /**
      * 这个台该用多大增益（线性系数）。关掉开关、或者这个台还没测过，就是 1.0（原样播）。

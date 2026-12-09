@@ -41,28 +41,19 @@ class StationStore(context: Context) {
     }
 
     fun update(id: String, name: String, url: String) {
+        val trimmedName = name.trim()
+        val trimmedUrl = url.trim()
         persist(
             _stations.value.map { station ->
-                if (station.id == id) {
-                    val trimmedUrl = url.trim()
-                    station.copy(
-                        name = name.trim(),
-                        url = trimmedUrl,
-                        // 换了链接就是另一个流，旧的响度档案作废，下次重新测
-                        loudnessLufs = if (trimmedUrl == station.url) {
-                            station.loudnessLufs
-                        } else {
-                            null
-                        },
-                        peakDbfs = if (trimmedUrl == station.url) {
-                            station.peakDbfs
-                        } else {
-                            null
-                        },
-                    )
-                } else {
-                    station
-                }
+                if (station.id != id) return@map station
+                // 换了链接就是另一个流，旧的响度档案作废，下次重新测
+                val sameStream = trimmedUrl == station.url
+                station.copy(
+                    name = trimmedName,
+                    url = trimmedUrl,
+                    loudnessLufs = station.loudnessLufs.takeIf { sameStream },
+                    peakDbfs = station.peakDbfs.takeIf { sameStream },
+                )
             }
         )
     }
